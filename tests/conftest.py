@@ -289,6 +289,7 @@ def mock_api(
             supply_ended: bool = False,
             supply_ended_dated: bool = True,
             consumptions: dict | None = None,
+            consumptions_callback=None,
         ):
             mocker.patch(
                 "custom_components.greenchoice.auth.Auth.refresh_session",
@@ -355,34 +356,36 @@ def mock_api(
             # Any date not in the dict automatically returns an empty consumptions
             # response, so tests only need to list dates that should carry data.
             # A None payload answers that date with a 404.
-            if consumptions is not None:
-                _specific = consumptions
+            # With no consumptions given, every consumptions call (the actual-cost
+            # sensors read Day/Month windows on each update) is answered with an
+            # empty window, as the API does for a period without data.
+            _specific = consumptions or {}
 
-                def _consumptions_cb(url, **kwargs):
-                    params = parse_qs(urlparse(str(url)).query)
-                    start = params.get("start", ["2000-01-01"])[0]
-                    end = params.get("end", ["2000-01-02"])[0]
-                    if start in _specific:
-                        if _specific[start] is None:
-                            return CallbackResult(status=404)
-                        return CallbackResult(payload=_specific[start])
-                    return CallbackResult(
-                        payload={
-                            "interval": "Hour",
-                            "start": start,
-                            "end": end,
-                            "periods": [],
-                        }
-                    )
-
-                mocked.get(
-                    re.compile(
-                        re.escape(BASE_URL)
-                        + r"/api/v3/customers/\d+/agreements/\d+/consumptions"
-                    ),
-                    callback=_consumptions_cb,
-                    repeat=True,
+            def _consumptions_cb(url, **kwargs):
+                params = parse_qs(urlparse(str(url)).query)
+                start = params.get("start", ["2000-01-01"])[0]
+                end = params.get("end", ["2000-01-02"])[0]
+                if start in _specific:
+                    if _specific[start] is None:
+                        return CallbackResult(status=404)
+                    return CallbackResult(payload=_specific[start])
+                return CallbackResult(
+                    payload={
+                        "interval": "Hour",
+                        "start": start,
+                        "end": end,
+                        "periods": [],
+                    }
                 )
+
+            mocked.get(
+                re.compile(
+                    re.escape(BASE_URL)
+                    + r"/api/v3/customers/\d+/agreements/\d+/consumptions"
+                ),
+                callback=consumptions_callback or _consumptions_cb,
+                repeat=True,
+            )
 
             return mocked
 

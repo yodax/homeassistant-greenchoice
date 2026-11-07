@@ -39,6 +39,20 @@
           "description": "The first day to reimport (inclusive). All days through yesterday will be fetched from the API and written to the recorder."
         }
       }
+    },
+    "reimport_daily_statistics": {
+      "name": "Reimport daily statistics",
+      "description": "Import the actual billed costs per day (Day interval, the figures the Greenchoice app shows) into the long-term statistics, one API call per month from the start date through yesterday. Safe to re-run. The hourly statistics are not touched.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Account",
+          "description": "Which Greenchoice account to reimport. Leave empty to reimport all configured accounts."
+        },
+        "start_date": {
+          "name": "Start date",
+          "description": "The first day to import (inclusive). The agreement starts 2019-09-01."
+        }
+      }
     }
   },
   "issues": {

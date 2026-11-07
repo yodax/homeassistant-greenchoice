@@ -76,6 +76,8 @@ async def async_inject_day(
     for_date: date,
     day_start_utc: datetime,
     seed_sums: dict[str, float] | None = None,
+    *,
+    lookback_hours: int = 25,
 ) -> dict[str, float]:
     """
     Inject one day of statistics for multiple ``ExternalStatistic`` instances.
@@ -112,6 +114,10 @@ async def async_inject_day(
         Running sums carried over from the previous day, keyed by
         ``statistic_id``.  Pass ``None`` (or omit) to query the DB for every
         statistic.
+    lookback_hours:
+        How far back the DB seed lookup searches (default 25 h). Sparse
+        series such as daily statistics, which skip days without data, need a
+        much wider window or the running sum would restart from zero.
     """
     result_sums: dict[str, float] = {}
 
@@ -119,7 +125,12 @@ async def async_inject_day(
         if seed_sums is not None and stat.statistic_id in seed_sums:
             seed = seed_sums[stat.statistic_id]
         else:
-            seed = await async_get_last_sum(hass, stat.statistic_id, day_start_utc)
+            seed = await async_get_last_sum(
+                hass,
+                stat.statistic_id,
+                day_start_utc,
+                lookback_hours=lookback_hours,
+            )
 
         result_sums[stat.statistic_id] = stat.inject(hass, entries, for_date, seed)
 

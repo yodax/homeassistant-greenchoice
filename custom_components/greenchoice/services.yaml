@@ -25,3 +25,34 @@ reimport_hourly_statistics:
       example: "2026-03-25"
       selector:
         date: {}
+
+reimport_daily_statistics:
+  name: Reimport daily statistics
+  description: >
+    Import the actual billed gas (and electricity) costs per day from the
+    Greenchoice API (Day interval, the figures the Greenchoice app shows) into
+    the long-term statistics `..._gas_cost_daily`, `..._gas_variable_cost_daily`,
+    `..._gas_fixed_cost_daily`, `..._gas_consumption_daily` and the electricity
+    equivalents. One API call per calendar month from the start date through
+    yesterday (the agreement starts 2019-09-01: about 87 calls, one to two
+    minutes). Safe to re-run: rows are overwritten and sums recalculated. The
+    hourly statistics are not touched.
+  fields:
+    config_entry_id:
+      name: Account
+      description: >
+        Which Greenchoice account to reimport. Leave empty to reimport all
+        configured accounts.
+      required: false
+      selector:
+        config_entry:
+          integration: greenchoice
+    start_date:
+      name: Start date
+      description: >
+        The first day to import (inclusive). The whole month containing it is
+        fetched, but earlier days are not written.
+      required: true
+      example: "2019-09-01"
+      selector:
+        date: {}

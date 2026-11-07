@@ -84,6 +84,7 @@ class AccountAddress(CamelCaseModel):
     has_gas_supply: bool | None = None
     has_electricity_supply: bool | None = None
     has_feed_in: bool | None = None
+    billing_month: int | None = None
     energy_supply_status: str | None = None
     agreements: list[AccountAgreement] = []
 
@@ -173,6 +174,17 @@ class Account(CamelCaseModel):
             None,
         )
         return address.ended_supply(day) if address else None
+
+    def billing_month(self, preferences: Preferences) -> int | None:
+        """Calendar month (1-12) the polled agreement's contract year starts in."""
+        for customer_number, _, address in self._resolved_addresses():
+            if (
+                customer_number == preferences.customer_number
+                and address.agreement_id == preferences.agreement_id
+            ):
+                month = address.billing_month
+                return month if month and 1 <= month <= 12 else None
+        return None
 
     @property
     def profiles(self) -> list[Profile]:
@@ -265,10 +277,39 @@ class GasVariableRates(CamelCaseModel):
     delivery: RateAmount | None = None
 
 
+class GridOperatorRate(CamelCaseModel):
+    """One grid-operator (netbeheer) tariff period, per day incl. VAT."""
+
+    rate_per_day: RateAmount | None = None
+    start: date | None = None
+    end: date | None = None
+    physical_capacity: str | None = None
+
+
+class GasFixedRates(CamelCaseModel):
+    """Per-day fixed gas charges: supplier (vastrecht) + grid operator."""
+
+    fixed_charge_per_day: RateAmount | None = None
+    grid_operator_rates: list[GridOperatorRate] = []
+
+    def grid_operator_on(self, day: date) -> RateAmount | None:
+        """The grid-operator per-day rate in force on ``day`` (end is open/inclusive)."""
+        for rate in self.grid_operator_rates:
+            if rate.rate_per_day is None:
+                continue
+            if rate.start and rate.start > day:
+                continue
+            if rate.end and rate.end < day:
+                continue
+            return rate.rate_per_day
+        return None
+
+
 class GasRates(CamelCaseModel):
     """Gas section of /rate-details."""
 
     variable_rates: GasVariableRates | None = None
+    fixed_rates: GasFixedRates | None = None
 
 
 class Rates(CamelCaseModel):
@@ -330,6 +371,12 @@ class Rates(CamelCaseModel):
     def gas(self) -> GasVariableRates | None:
         if self.gas_rates:
             return self.gas_rates.variable_rates
+        return None
+
+    @property
+    def gas_fixed(self) -> GasFixedRates | None:
+        if self.gas_rates:
+            return self.gas_rates.fixed_rates
         return None
 
 
@@ -407,6 +454,22 @@ class MeterReadings(CamelCaseModel):
         yield from sorted(readings, key=lambda r: r.reading_date, reverse=True)
 
 
+class CostSummary(BaseModel):
+    """Actual costs (EUR incl. VAT + energy tax) over some span of days.
+
+    ``value`` is the total; ``reset_at`` is when the span (and so the running
+    total) started, for the sensor's ``last_reset``. ``last_data_day`` is the
+    latest day the span has data for — the API lags up to a day.
+    """
+
+    value: float
+    consumption_cost: float | None = None
+    fixed_cost: float | None = None
+    m3: float | None = None
+    last_data_day: date | None = None
+    reset_at: datetime | None = None
+
+
 class SensorUpdate(BaseModel):
     electricity_consumption_off_peak: float | None = None
     electricity_consumption_normal: float | None = None
@@ -425,6 +488,16 @@ class SensorUpdate(BaseModel):
     gas_consumption: float | None = None
     gas_reading_date: datetime | None = None
     gas_price: float | None = None
+
+    # Per-day fixed gas charges (rate-details), incl. VAT.
+    gas_fixed_cost_per_day: float | None = None
+    gas_vastrecht_per_day: float | None = None
+    gas_netbeheer_per_day: float | None = None
+
+    # Actual billed gas costs (consumptions endpoint, Day/Month interval).
+    gas_cost_month: CostSummary | None = None
+    gas_cost_yesterday: CostSummary | None = None
+    gas_cost_contract_year: CostSummary | None = None
 
 
 class ConsumptionTotals(CamelCaseModel):
@@ -464,6 +537,16 @@ class ConsumptionPeriod(CamelCaseModel):
     @property
     def electricity(self) -> ConsumptionProduct | None:
         return self._product("Electricity")
+
+    @property
+    def wind_vanger(self) -> ConsumptionProduct | None:
+        """The feed-in product some contracts book separately from Electricity."""
+        return self._product("WindVanger")
+
+    @property
+    def has_data(self) -> bool:
+        """False for the padding periods the API adds around a window."""
+        return bool(self.products)
 
     @property
     def gas(self) -> ConsumptionProduct | None:

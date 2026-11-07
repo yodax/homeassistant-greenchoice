@@ -1,4 +1,5 @@
 import logging
+import time
 from datetime import UTC, date, datetime, timedelta
 from typing import TypeVar
 from zoneinfo import ZoneInfo
@@ -7,8 +8,18 @@ import aiohttp
 from pydantic import BaseModel, ValidationError
 
 from .auth import Auth
+from .costs import (
+    contract_year_start,
+    month_start,
+    month_starts,
+    next_month,
+    period_day,
+    summarise_gas,
+    usable_day_periods,
+)
 from .model import (
     Account,
+    ConsumptionPeriod,
     Consumptions,
     EndedSupply,
     MeterReadings,
@@ -31,10 +42,28 @@ SUPPLIER_TZ = ZoneInfo("Europe/Amsterdam")
 
 T = TypeVar("T", bound=BaseModel)
 
+# A Day-interval month is cached this long while it can still change (the
+# current month and the one before, where late data and corrections land).
+_RECENT_MONTH_TTL = 600.0
+
 
 def _all_in_rate(rate: RateAmount | None) -> float | None:
     """The all-in (delivery + energy tax + VAT) price the sensors report."""
     return rate.all_in_rate_including_vat if rate else None
+
+
+def _unit_end(interval: str, start: date) -> date:
+    """End of the calendar unit a Day/Month window should cover.
+
+    The API honours ``end`` (verified live): a Day request ending the next day
+    returns that one day, not the month. Day windows therefore run to the first
+    of the next month, Month windows to the first of the next year.
+    """
+    if interval == "Month":
+        return date(start.year + 1, 1, 1)
+    if interval == "Day":
+        return next_month(start)
+    return start + timedelta(days=1)
 
 
 class ApiError(Exception):
@@ -65,6 +94,9 @@ class GreenchoiceApi:
         self.customer_number: int | None = customer_number
         self.agreement_id: int | None = agreement_id
         self.result: SensorUpdate = SensorUpdate()
+        self._day_cache: dict[date, tuple[float, list[ConsumptionPeriod]]] = {}
+        self._billing_month: int | None = None
+        self._billing_month_known = False
         self._auth = Auth(BASE_URL, username, password)
 
     async def __aenter__(self):
@@ -250,6 +282,106 @@ class GreenchoiceApi:
 
         return Consumptions.model_validate(consumptions_json)
 
+    async def get_window(
+        self, *, interval: str, start: date
+    ) -> list[ConsumptionPeriod]:
+        """Raw periods of the calendar unit (Day: month, Month: year) containing ``start``.
+
+        The API clamps the window to that unit and pads it with empty periods,
+        so callers must filter with ``has_data``. A 404 reads as "no data".
+        """
+        await self._ensure_credentials()
+        if not self.customer_number or not self.agreement_id:
+            raise ApiError("Can not find customer_number or agreement_id for request")
+        try:
+            payload = await self.request(
+                Consumptions.Request(
+                    customer_number=self.customer_number,
+                    agreement_id=self.agreement_id,
+                    interval=interval,
+                    start=start,
+                    end=_unit_end(interval, start),
+                ).build_url(),
+                raise_not_found=True,
+            )
+        except NotFoundError:
+            _LOGGER.debug("No %s data for %s (404)", interval, start)
+            return []
+        return Consumptions.model_validate(payload).periods
+
+    async def get_day_periods(
+        self, month: date, *, refresh: bool = False
+    ) -> list[ConsumptionPeriod]:
+        """Usable Day periods of ``month``, oldest first (one API call).
+
+        Months that ended long ago are cached for the process lifetime; the
+        current and previous month for a few minutes. ``refresh`` bypasses the
+        cache (manual reimports).
+        """
+        month = month_start(month)
+        today = datetime.now(SUPPLIER_TZ).date()
+        settled = next_month(next_month(month)) <= month_start(today)
+        cached = self._day_cache.get(month)
+        if cached and not refresh:
+            fetched, periods = cached
+            if settled or time.monotonic() - fetched < _RECENT_MONTH_TTL:
+                return periods
+        periods = usable_day_periods(
+            await self.get_window(interval="Day", start=month), month
+        )
+        self._day_cache[month] = (time.monotonic(), periods)
+        return periods
+
+    async def _get_billing_month(self) -> int | None:
+        """The contract-year start month from the account, cached."""
+        if not self._billing_month_known:
+            try:
+                account = await self.get_account()
+                if self.customer_number and self.agreement_id:
+                    self._billing_month = account.billing_month(
+                        Preferences(
+                            customer_number=self.customer_number,
+                            agreement_id=self.agreement_id,
+                        )
+                    )
+                self._billing_month_known = True
+            except (ApiError, ValidationError):
+                _LOGGER.debug("Could not read billingMonth; using the default")
+        return self._billing_month
+
+    async def update_cost_values(self, result: SensorUpdate) -> None:
+        """Actual billed gas costs: this month, yesterday, contract year."""
+        today = datetime.now(SUPPLIER_TZ).date()
+        yesterday = today - timedelta(days=1)
+        year_start = contract_year_start(today, await self._get_billing_month())
+
+        # One cached Day call per month from the contract-year start on.
+        periods: list[ConsumptionPeriod] = []
+        for month in month_starts(year_start, today):
+            periods += await self.get_day_periods(month)
+
+        result.gas_cost_contract_year = summarise_gas(periods, since=year_start)
+
+        yesterday_periods = [p for p in periods if period_day(p) == yesterday]
+        if summary := summarise_gas(yesterday_periods, since=yesterday):
+            result.gas_cost_yesterday = summary
+
+        # The billed month total comes from the Month interval (billing-grade),
+        # the same figure the portal shows; the Day data supplies last_data_day.
+        this_month = month_start(today)
+        month_periods = [
+            p
+            for p in await self.get_window(interval="Month", start=this_month)
+            if p.has_data and month_start(period_day(p)) == this_month
+        ]
+        if summary := summarise_gas(month_periods, since=this_month):
+            day_periods = [
+                p for p in periods if month_start(period_day(p)) == this_month
+            ]
+            if day_data := summarise_gas(day_periods):
+                summary.last_data_day = day_data.last_data_day
+            result.gas_cost_month = summary
+
     async def update(self) -> SensorUpdate:
         """Async update method."""
         result = SensorUpdate()
@@ -268,6 +400,11 @@ class GreenchoiceApi:
             await self.update_contract_values(result)
         except ApiError:
             _LOGGER.error("Cant update contract values")
+
+        try:
+            await self.update_cost_values(result)
+        except (ApiError, ValidationError) as err:
+            _LOGGER.warning("Cant update actual cost values: %s", err)
 
         return result
 
@@ -334,6 +471,23 @@ class GreenchoiceApi:
 
         if gas_rates := pricing_details.gas:
             result.gas_price = _all_in_rate(gas_rates.delivery)
+
+        if fixed := pricing_details.gas_fixed:
+            today = datetime.now(SUPPLIER_TZ).date()
+            vastrecht = fixed.fixed_charge_per_day
+            netbeheer = fixed.grid_operator_on(today)
+            if vastrecht and vastrecht.rate_including_vat is not None:
+                result.gas_vastrecht_per_day = vastrecht.rate_including_vat
+            if netbeheer and netbeheer.rate_including_vat is not None:
+                result.gas_netbeheer_per_day = netbeheer.rate_including_vat
+            # Only a complete pair is a fixed cost; one half would understate it.
+            if (
+                result.gas_vastrecht_per_day is not None
+                and result.gas_netbeheer_per_day is not None
+            ):
+                result.gas_fixed_cost_per_day = round(
+                    result.gas_vastrecht_per_day + result.gas_netbeheer_per_day, 5
+                )
 
         if not pricing_details.electricity and not pricing_details.gas:
             # Don't let a shape change leave the price sensors silently unknown.

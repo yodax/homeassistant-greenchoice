@@ -1,5 +1,6 @@
 import logging
 from collections import namedtuple
+from dataclasses import dataclass
 from datetime import date, timedelta
 
 from homeassistant.components.sensor import (
@@ -33,8 +34,9 @@ from custom_components.greenchoice.ha_external_statistics.statistics_mixin impor
 from .api import ApiError, GreenchoiceApi, NotFoundError
 from .auth import LoginError
 from .const import DEFAULT_NAME, DOMAIN
+from .daily_statistics import DailyStatisticsMixin
 from .hourly_statistics import _day_start_utc, _make_statistics
-from .model import SensorUpdate
+from .model import CostSummary, SensorUpdate
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -95,11 +97,30 @@ async def async_setup_entry(
     sensors: list[SensorEntity] = [
         GreenchoiceSensor(coordinator, sensor_name) for sensor_name in sensor_infos
     ]
+    sensors += [GreenchoiceCostSensor(coordinator, key) for key in cost_sensor_infos]
     async_add_entities(sensors)
 
 
+@dataclass(frozen=True)
+class CostSensorInfo:
+    """A sensor fed by the actual-cost data in ``SensorUpdate``."""
+
+    name: str
+    # True: state_class TOTAL with last_reset (a span's running total).
+    # False: a plain rate (EUR/day), no state class.
+    is_total: bool
+
+
+cost_sensor_infos = {
+    "gas_cost_month": CostSensorInfo("Gas Cost Month", True),
+    "gas_cost_yesterday": CostSensorInfo("Gas Cost Yesterday", True),
+    "gas_cost_contract_year": CostSensorInfo("Gas Cost Contract Year", True),
+    "gas_fixed_cost_per_day": CostSensorInfo("Gas Fixed Cost Per Day", False),
+}
+
+
 class GreenchoiceDataUpdateCoordinator(
-    StatisticsLoopMixin, DataUpdateCoordinator[SensorUpdate]
+    DailyStatisticsMixin, StatisticsLoopMixin, DataUpdateCoordinator[SensorUpdate]
 ):
     """Class to manage fetching data from the API."""
 
@@ -136,6 +157,12 @@ class GreenchoiceDataUpdateCoordinator(
                     except Exception as err:
                         _LOGGER.debug(
                             "Hourly statistics import failed: %s", err, exc_info=True
+                        )
+                    try:
+                        await self.async_run_daily_statistics_update()
+                    except Exception as err:
+                        _LOGGER.warning(
+                            "Daily statistics import failed: %s", err, exc_info=True
                         )
 
                 return data
@@ -255,3 +282,64 @@ class GreenchoiceSensor(
                 self.coordinator.data, self._measurement_date_key
             )
         }
+
+
+class GreenchoiceCostSensor(
+    CoordinatorEntity[GreenchoiceDataUpdateCoordinator], SensorEntity
+):
+    """Actual billed gas cost (EUR incl. VAT + energy tax) or the fixed daily rate."""
+
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_native_unit_of_measurement = CURRENCY_EURO
+    _attr_icon = "mdi:currency-eur"
+
+    def __init__(self, coordinator: GreenchoiceDataUpdateCoordinator, key: str) -> None:
+        super().__init__(coordinator)
+        self._key = key
+        info = cost_sensor_infos[key]
+        sensor_title = coordinator.config_entry.data.get(CONF_NAME, DEFAULT_NAME)
+        self._attr_unique_id = f"{slugify(sensor_title)}_{key}"
+        self._attr_name = f"{sensor_title} {info.name}"
+        if info.is_total:
+            self._attr_state_class = SensorStateClass.TOTAL
+
+    @property
+    def _summary(self) -> CostSummary | None:
+        data = self.coordinator.data
+        value = getattr(data, self._key, None) if data else None
+        return value if isinstance(value, CostSummary) else None
+
+    @property
+    def native_value(self):
+        if not self.coordinator.data:
+            return None
+        if summary := self._summary:
+            return summary.value
+        return getattr(self.coordinator.data, self._key, None)
+
+    @property
+    def last_reset(self):
+        summary = self._summary
+        return summary.reset_at if summary else None
+
+    @property
+    def extra_state_attributes(self):
+        data = self.coordinator.data
+        if not data:
+            return None
+        if summary := self._summary:
+            attrs = {
+                "consumption_cost": summary.consumption_cost,
+                "fixed_cost": summary.fixed_cost,
+                "m3": summary.m3,
+                "last_data_day": summary.last_data_day,
+            }
+            if summary.reset_at:
+                attrs["since"] = summary.reset_at.date()
+            return attrs
+        if self._key == "gas_fixed_cost_per_day":
+            return {
+                "vastrecht": data.gas_vastrecht_per_day,
+                "netbeheer": data.gas_netbeheer_per_day,
+            }
+        return None

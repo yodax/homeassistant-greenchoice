@@ -51,6 +51,11 @@ async def _setup(hass, entry, **update_mock_kwargs):
             "GreenchoiceDataUpdateCoordinator.async_run_statistics_update",
             new=AsyncMock(return_value=None),
         ),
+        patch(
+            "custom_components.greenchoice.sensor."
+            "GreenchoiceDataUpdateCoordinator.async_run_daily_statistics_update",
+            new=AsyncMock(return_value=None),
+        ),
     ):
         await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()

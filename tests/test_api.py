@@ -6,6 +6,20 @@ import pytest
 from custom_components.greenchoice.api import GreenchoiceApi, NotFoundError
 from custom_components.greenchoice.model import MeterReadings, Rates
 
+# Fields the actual-cost feature adds; unset when the API has no cost data.
+NO_COSTS = {
+    "gas_cost_month": None,
+    "gas_cost_yesterday": None,
+    "gas_cost_contract_year": None,
+}
+# The gas fixedRates in tests/test_data/test_rate_details.json.
+GAS_FIXED = {
+    "gas_vastrecht_per_day": 0.12,
+    "gas_netbeheer_per_day": 0.24,
+    "gas_fixed_cost_per_day": 0.36,
+}
+NO_GAS_FIXED = dict.fromkeys(GAS_FIXED)
+
 
 @pytest.mark.asyncio
 async def test_update_request(
@@ -32,6 +46,8 @@ async def test_update_request(
         "gas_consumption": 10000.0,
         "gas_reading_date": datetime.datetime(2022, 5, 6, 0, 0),
         "gas_price": 0.8,
+        **NO_COSTS,
+        **GAS_FIXED,
     }
 
 
@@ -58,6 +74,8 @@ async def test_update_request_without_gas(mock_api):
         "gas_consumption": None,
         "gas_reading_date": None,
         "gas_price": None,
+        **NO_COSTS,
+        **NO_GAS_FIXED,
     }
 
 
@@ -84,6 +102,8 @@ async def test_update_request_without_rates(mock_api):
         "gas_consumption": 10000.0,
         "gas_reading_date": datetime.datetime(2022, 5, 6, 0, 0),
         "gas_price": None,
+        **NO_COSTS,
+        **NO_GAS_FIXED,
     }
 
 
@@ -114,6 +134,8 @@ async def test_update_request_with_agreement_id(
         "gas_consumption": 10000.0,
         "gas_reading_date": datetime.datetime(2022, 5, 6, 0, 0),
         "gas_price": 0.8,
+        **NO_COSTS,
+        **GAS_FIXED,
     }
 
 

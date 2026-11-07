@@ -22,6 +22,7 @@ _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SENSOR]
 
 SERVICE_REIMPORT_HOURLY_STATISTICS = "reimport_hourly_statistics"
+SERVICE_REIMPORT_DAILY_STATISTICS = "reimport_daily_statistics"
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -59,34 +60,44 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 def _register_services(hass: HomeAssistant) -> None:
     """Register domain-wide actions."""
 
-    async def handle_reimport_hourly_statistics(call: ServiceCall) -> None:
-        start_date = call.data["start_date"]
-        target_entry_id: str | None = call.data.get("config_entry_id")
-        entries = hass.data.get(DOMAIN, {})
-        if target_entry_id:
-            entries = (
-                {target_entry_id: entries[target_entry_id]}
-                if target_entry_id in entries
-                else {}
-            )
-        for entry_id, coordinator in list(entries.items()):
-            try:
-                await coordinator.async_force_reimport(start_date)
-            except Exception:
-                config_entry = hass.config_entries.async_get_entry(entry_id)
-                title = config_entry.title if config_entry else entry_id
-                _LOGGER.exception("Reimport failed for %s", title)
+    def _handler(method_name: str):
+        async def handle(call: ServiceCall) -> None:
+            start_date = call.data["start_date"]
+            target_entry_id: str | None = call.data.get("config_entry_id")
+            entries = hass.data.get(DOMAIN, {})
+            if target_entry_id:
+                entries = (
+                    {target_entry_id: entries[target_entry_id]}
+                    if target_entry_id in entries
+                    else {}
+                )
+            for entry_id, coordinator in list(entries.items()):
+                try:
+                    await getattr(coordinator, method_name)(start_date)
+                except Exception:
+                    config_entry = hass.config_entries.async_get_entry(entry_id)
+                    title = config_entry.title if config_entry else entry_id
+                    _LOGGER.exception("Reimport failed for %s", title)
 
+        return handle
+
+    schema = vol.Schema(
+        {
+            vol.Required("start_date"): cv.date,
+            vol.Optional("config_entry_id"): cv.string,
+        }
+    )
     hass.services.async_register(
         DOMAIN,
         SERVICE_REIMPORT_HOURLY_STATISTICS,
-        handle_reimport_hourly_statistics,
-        schema=vol.Schema(
-            {
-                vol.Required("start_date"): cv.date,
-                vol.Optional("config_entry_id"): cv.string,
-            }
-        ),
+        _handler("async_force_reimport"),
+        schema=schema,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_REIMPORT_DAILY_STATISTICS,
+        _handler("async_force_reimport_daily"),
+        schema=schema,
     )
 
 
@@ -102,5 +113,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # Remove the shared service when the last entry is unloaded.
         if not hass.data.get(DOMAIN):
             hass.services.async_remove(DOMAIN, SERVICE_REIMPORT_HOURLY_STATISTICS)
+            hass.services.async_remove(DOMAIN, SERVICE_REIMPORT_DAILY_STATISTICS)
 
     return unload_ok
