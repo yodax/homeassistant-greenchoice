@@ -273,14 +273,14 @@ class FakeRecorder:
         for point in stat_data:
             self.rows.setdefault(sid, {})[point["start"]] = dict(point)
 
-    def during_period(self, _hass, start, end, statistic_ids, _period, _units, _types):
-        sid = next(iter(statistic_ids))
-        rows = [
-            {"start": s, "sum": r["sum"]}
-            for s, r in sorted(self.rows.get(sid, {}).items())
-            if start <= s < end
+    def statistic_during_period(self, _hass, _start, end, statistic_id, _types, _units):
+        """With no start, HA's change is the latest sum strictly before *end*."""
+        sums = [
+            r["sum"]
+            for s, r in sorted(self.rows.get(statistic_id, {}).items())
+            if s < end
         ]
-        return {sid: rows} if rows else {}
+        return {"change": sums[-1] if sums else None}
 
     def sums(self, sid):
         return [r["sum"] for _, r in sorted(self.rows.get(sid, {}).items())]
@@ -302,8 +302,8 @@ def fake_recorder():
         patch(f"{_ext_stat_mod.__name__}.async_add_external_statistics", new=store.add),
         patch(f"{_recorder_mod.__name__}.get_instance", return_value=instance),
         patch(
-            f"{_recorder_mod.__name__}.statistics_during_period",
-            new=store.during_period,
+            f"{_recorder_mod.__name__}.statistic_during_period",
+            new=store.statistic_during_period,
         ),
         patch.object(daily_mod, "MONTH_CALL_DELAY", 0),
     ):
