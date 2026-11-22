@@ -37,10 +37,6 @@ from .model import ConsumptionPeriod
 
 _LOGGER = logging.getLogger(__name__)
 
-# Daily rows are sparse (days without data are skipped), so the seed lookup
-# must reach far back: ~10 years covers the whole agreement history.
-SEED_LOOKBACK_HOURS = 24 * 3700
-
 # Incremental runs re-import this many days back from today each cycle.
 RECENT_DAYS = 7
 
@@ -212,7 +208,6 @@ class DailyStatisticsMixin:
                     period_day(periods[0]),
                     first_start,
                     seeds,
-                    lookback_hours=SEED_LOOKBACK_HOURS,
                 ),
             }
             rows += len(entries[0][1])
