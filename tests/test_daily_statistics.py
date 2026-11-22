@@ -146,6 +146,7 @@ def test_period_without_gas_cost_is_skipped():
 
     summary = summarise_gas(periods)
 
+    assert summary is not None
     assert summary.value == pytest.approx(1.5)
     assert summary.last_data_day == date(2026, 11, 2)
 
@@ -169,6 +170,8 @@ def test_contract_year_summing_starts_on_the_boundary_day():
     summary = summarise_gas(periods, since=date(2026, 8, 21))
 
     # 20 Aug belongs to the previous contract year: 21, 22 Aug + 1 Nov.
+    assert summary is not None
+    assert summary.reset_at is not None
     assert summary.value == pytest.approx(2 * 1.5 + 4.0)
     assert summary.consumption_cost == pytest.approx(2 * 1.0 + 3.0)
     assert summary.fixed_cost == pytest.approx(2 * 0.5 + 1.0)
@@ -618,8 +621,10 @@ def test_cost_sensor_state_attributes_and_last_reset():
     assert year.state_class == "total"
     assert year.device_class == "monetary"
     assert year.native_unit_of_measurement == "€"
-    assert year.extra_state_attributes["m3"] == 80.0
-    assert year.extra_state_attributes["last_data_day"] == date(2026, 11, 6)
+    attrs = year.extra_state_attributes
+    assert attrs is not None
+    assert attrs["m3"] == 80.0
+    assert attrs["last_data_day"] == date(2026, 11, 6)
 
     fixed = GreenchoiceCostSensor(coordinator, "gas_fixed_cost_per_day")
     assert fixed.native_value == 0.99896

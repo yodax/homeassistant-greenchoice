@@ -296,44 +296,39 @@ class GreenchoiceCostSensor(
         self._attr_name = f"{sensor_title} {info.name}"
         if info.is_total:
             self._attr_state_class = SensorStateClass.TOTAL
+        self._update_from_coordinator()
 
-    @property
-    def _summary(self) -> CostSummary | None:
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Take this sensor's values from the new coordinator data."""
+        self._update_from_coordinator()
+        super()._handle_coordinator_update()
+
+    def _update_from_coordinator(self) -> None:
+        """Copy the value, last reset and attributes from the coordinator data."""
         data = self.coordinator.data
-        value = getattr(data, self._key, None) if data else None
-        return value if isinstance(value, CostSummary) else None
-
-    @property
-    def native_value(self):
-        if not self.coordinator.data:
-            return None
-        if summary := self._summary:
-            return summary.value
-        return getattr(self.coordinator.data, self._key, None)
-
-    @property
-    def last_reset(self):
-        summary = self._summary
-        return summary.reset_at if summary else None
-
-    @property
-    def extra_state_attributes(self):
-        data = self.coordinator.data
+        self._attr_native_value = None
+        self._attr_last_reset = None
+        self._attr_extra_state_attributes = {}
         if not data:
-            return None
-        if summary := self._summary:
+            return
+        value = getattr(data, self._key, None)
+        if isinstance(value, CostSummary):
+            self._attr_native_value = value.value
+            self._attr_last_reset = value.reset_at
             attrs = {
-                "consumption_cost": summary.consumption_cost,
-                "fixed_cost": summary.fixed_cost,
-                "m3": summary.m3,
-                "last_data_day": summary.last_data_day,
+                "consumption_cost": value.consumption_cost,
+                "fixed_cost": value.fixed_cost,
+                "m3": value.m3,
+                "last_data_day": value.last_data_day,
             }
-            if summary.reset_at:
-                attrs["since"] = summary.reset_at.date()
-            return attrs
+            if value.reset_at:
+                attrs["since"] = value.reset_at.date()
+            self._attr_extra_state_attributes = attrs
+            return
+        self._attr_native_value = value
         if self._key == "gas_fixed_cost_per_day":
-            return {
+            self._attr_extra_state_attributes = {
                 "vastrecht": data.gas_vastrecht_per_day,
                 "netbeheer": data.gas_netbeheer_per_day,
             }
-        return None

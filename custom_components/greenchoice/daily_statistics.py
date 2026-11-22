@@ -18,6 +18,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
+from typing import TYPE_CHECKING
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME, CURRENCY_EURO, UnitOfEnergy, UnitOfVolume
@@ -34,6 +35,11 @@ from .const import DOMAIN
 from .costs import gas_product, month_starts, period_day
 from .hourly_statistics import _as_utc_start
 from .model import ConsumptionPeriod
+
+if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
+
+    from .api import GreenchoiceApi
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -86,7 +92,13 @@ def make_daily_statistics(entry: ConfigEntry, config_name: str) -> list[DailySta
         )
 
     def gas(field):
-        return lambda item: float(getattr(gas_product(item).totals, field) or 0.0)
+        def value(item):
+            # Only called for items has_gas() accepted.
+            product = gas_product(item)
+            assert product is not None
+            return float(getattr(product.totals, field) or 0.0)
+
+        return value
 
     def has_gas(item):
         return gas_product(item) is not None
@@ -162,6 +174,14 @@ class DailyStatisticsMixin:
     and ``self._today()`` (StatisticsLoopMixin). Call inside ``async with
     self.api:``.
     """
+
+    if TYPE_CHECKING:
+        api: GreenchoiceApi
+        hass: HomeAssistant
+        config_entry: ConfigEntry
+
+        @staticmethod
+        def _today() -> date: ...
 
     async def _async_import_daily_months(self, start: date, *, refresh: bool) -> int:
         """Import every Day row from ``start`` through the latest data.

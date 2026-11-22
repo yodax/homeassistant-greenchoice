@@ -345,7 +345,7 @@ class GreenchoiceApi:
                         )
                     )
                 self._billing_month_known = True
-            except (ApiError, ValidationError):
+            except ApiError, ValidationError:
                 _LOGGER.debug("Could not read billingMonth; using the default")
         return self._billing_month
 
@@ -516,7 +516,7 @@ class GreenchoiceApi:
             )
             try:
                 account = await self.get_account()
-            except (ApiError, ValidationError):
+            except ApiError, ValidationError:
                 _LOGGER.debug("Could not read the supply status behind a rates 404")
             else:
                 known = True
